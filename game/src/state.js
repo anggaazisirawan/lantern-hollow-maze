@@ -1,210 +1,229 @@
-// Run state: the keeper, the lantern, and everything a run is counted by.
+// The run itself: one lantern, five depths, and a clock made of oil.
+// State is plain data plus small verbs, so the same code drives the
+// browser game, the screenshot poses and the headless logic checks.
 
-import { DEPTHS, OIL, SCORE, STEP_SECONDS } from './config.js';
-import { cellKey, findPath, generateDepth, openNeighbours } from './maze.js';
+import { DEPTHS, OIL_PER_FLASK, MOTH_SIP } from './config.js';
+import { generateMaze, openNeighbours, cellIndex, DIRS } from './maze.js';
+import { makeRng, hashSeed } from './random.js';
 
-export function createRun(seed, depthIndex = 0, carriedScore = 0) {
-  const depth = DEPTHS[Math.min(depthIndex, DEPTHS.length - 1)];
-  const built = generateDepth(depth, `${seed}:${depthIndex}`);
-  const run = {
-    seed,
-    depthIndex,
-    depth,
-    ...built,
-    phase: 'title', // title | playing | won | dark (lantern out)
-    player: { ...built.start },
-    glideFrom: { ...built.start },
-    glideTo: { ...built.start },
-    glideT: 1,
+export const PHASES = {
+  cover: 'cover',
+  playing: 'playing',
+  depthDone: 'depth-done',
+  dark: 'dark',
+  won: 'won',
+};
+
+export function createRun(seedText) {
+  return {
+    seedText: String(seedText ?? '1'),
+    phase: PHASES.cover,
+    depthIndex: 0,
+    maze: null,
+    player: { x: 0, y: 0 },
     facing: 'east',
-    queue: [],
-    path: [],
-    visited: new Set(),
-    trail: [],
-    oil: OIL.start,
     hasKey: false,
-    gateOpen: !built.gate,
-    shardsGot: 0,
+    oil: 0,
+    oilMax: 1,
     moves: 0,
-    seconds: 0,
-    started: false,
-    score: carriedScore,
-    depthScore: 0,
+    depthMoves: 0,
+    elapsed: 0,
+    depthElapsed: 0,
+    flasksTaken: 0,
+    mothSips: 0,
+    explored: new Set(),
+    trail: [],
     message: '',
-    messageT: 0,
-    bumpT: 0,
-    winStats: null,
+    messageAt: 0,
+    log: [],
+    finishedDepths: [],
+    startedAt: null,
   };
-  revealAround(run, run.player, 2);
-  return run;
-}
-
-// The map fills as you go: cells near the keeper are charted for good.
-export function revealAround(run, at, radius) {
-  for (let y = at.y - radius; y <= at.y + radius; y++) {
-    for (let x = at.x - radius; x <= at.x + radius; x++) {
-      if (x < 0 || y < 0 || x >= run.maze.cols || y >= run.maze.rows) continue;
-      if (Math.abs(x - at.x) + Math.abs(y - at.y) <= radius + 1) run.visited.add(cellKey(x, y));
-    }
-  }
-}
-
-export function blockedCells(run) {
-  if (run.gate && !run.gateOpen) return new Set([cellKey(run.gate.x, run.gate.y)]);
-  return null;
 }
 
 function say(run, text) {
   run.message = text;
-  run.messageT = 2.6;
+  run.messageAt = run.elapsed;
+  run.log.push(text);
+  if (run.log.length > 6) run.log.shift();
 }
 
-function addScore(run, points) {
-  run.score += points;
-  run.depthScore += points;
+export function depthOf(run) {
+  return DEPTHS[Math.min(run.depthIndex, DEPTHS.length - 1)];
 }
 
-// Try to step one cell. Walls and a locked gate refuse; pickups and the
-// exit resolve on arrival. Returns an event name for sound and feel.
-export function tryStep(run, dx, dy) {
-  if (run.phase !== 'playing' || run.glideT < 1) return null;
-  const next = openNeighbours(run.maze, run.player.x, run.player.y)
-    .find((n) => n.x === run.player.x + dx && n.y === run.player.y + dy);
-  run.facing = dx > 0 ? 'east' : dx < 0 ? 'west' : dy > 0 ? 'south' : 'north';
-  if (!next) {
-    run.bumpT = 0.18;
-    return 'bump';
-  }
-  if (run.gate && !run.gateOpen && next.x === run.gate.x && next.y === run.gate.y) {
-    if (!run.hasKey) {
-      run.bumpT = 0.18;
-      say(run, 'A brass gate. It wants a key.');
-      return 'locked';
+export function enterDepth(run, index) {
+  const depth = DEPTHS[index];
+  const rng = makeRng(hashSeed(`${run.seedText}:depth:${index}`));
+  run.depthIndex = index;
+  run.maze = generateMaze(depth, rng);
+  run.player = { ...run.maze.start };
+  run.facing = 'east';
+  run.hasKey = false;
+  run.oil = depth.oil;
+  run.oilMax = depth.oil;
+  run.depthMoves = 0;
+  run.depthElapsed = 0;
+  run.explored = new Set();
+  run.trail = [{ ...run.player }];
+  run.flasksLeft = run.maze.flasks.map((f) => ({ ...f, taken: false }));
+  run.mothsLeft = run.maze.moths.map((m) => ({ ...m, fed: false }));
+  revealAround(run, 2);
+  say(run, depth.hint);
+  return run;
+}
+
+export function startRun(run) {
+  run.moves = 0;
+  run.elapsed = 0;
+  run.flasksTaken = 0;
+  run.mothSips = 0;
+  run.finishedDepths = [];
+  run.phase = PHASES.playing;
+  enterDepth(run, 0);
+  return run;
+}
+
+export function revealAround(run, radius) {
+  const { cols, rows } = run.maze;
+  for (let dy = -radius; dy <= radius; dy += 1) {
+    for (let dx = -radius; dx <= radius; dx += 1) {
+      const x = run.player.x + dx;
+      const y = run.player.y + dy;
+      if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+      if (Math.abs(dx) + Math.abs(dy) > radius + 1) continue;
+      run.explored.add(cellIndex(cols, x, y));
     }
-    run.gateOpen = true;
-    say(run, 'The brass key turns. The way out is open.');
-    return stepInto(run, next, 'unlock');
   }
-  return stepInto(run, next, 'step');
 }
 
-function stepInto(run, next, event) {
-  run.glideFrom = { ...run.player };
-  run.player = { x: next.x, y: next.y };
-  run.glideTo = { ...next };
-  run.glideT = 0;
+export function lightRadius(run) {
+  const share = Math.max(0, run.oil) / run.oilMax;
+  return 1.6 + share * 3.4;
+}
+
+function at(cell, x, y) {
+  return cell.x === x && cell.y === y;
+}
+
+export function tryMove(run, dirName) {
+  if (run.phase !== PHASES.playing) return { moved: false, reason: 'phase' };
+  const dir = DIRS.find((d) => d.name === dirName);
+  if (!dir) return { moved: false, reason: 'dir' };
+  run.facing = dirName;
+  const open = openNeighbours(run.maze, run.player.x, run.player.y)
+    .some((n) => n.dir.name === dirName);
+  if (!open) {
+    say(run, 'Stone. The lantern finds no way through.');
+    return { moved: false, reason: 'wall' };
+  }
+  run.player = { x: run.player.x + dir.dx, y: run.player.y + dir.dy };
   run.moves += 1;
-  run.started = true;
-  run.oil = Math.max(0, run.oil - OIL.drainPerStep);
-  run.trail.push(cellKey(next.x, next.y));
-  revealAround(run, next, 2);
-
-  const shard = run.shards.find((s) => !s.taken && s.x === next.x && s.y === next.y);
-  if (shard) {
-    shard.taken = true;
-    run.shardsGot += 1;
-    addScore(run, SCORE.shard);
-    say(run, `Ember shard ${run.shardsGot} of ${run.shards.length}.`);
-    event = 'shard';
-  }
-  const flask = run.flasks.find((f) => !f.taken && f.x === next.x && f.y === next.y);
-  if (flask) {
-    flask.taken = true;
-    run.oil = Math.min(OIL.max, run.oil + OIL.flask);
-    addScore(run, SCORE.flask);
-    say(run, 'Lantern oil. The dark steps back.');
-    event = 'flask';
-  }
-  if (run.key && !run.hasKey && next.x === run.key.x && next.y === run.key.y) {
+  run.depthMoves += 1;
+  run.trail.push({ ...run.player });
+  revealAround(run, 2);
+  const events = [];
+  const { x, y } = run.player;
+  if (!run.hasKey && at(run.maze.key, x, y)) {
     run.hasKey = true;
-    addScore(run, SCORE.key);
-    say(run, 'The brass key. Now the gate.');
-    event = 'key';
+    events.push('key');
+    say(run, 'The brass key, warm as a held coin. Now the gate.');
   }
-  if (next.x === run.exit.x && next.y === run.exit.y) {
-    winDepth(run);
-    return 'win';
+  for (const flask of run.flasksLeft) {
+    if (!flask.taken && at(flask, x, y)) {
+      flask.taken = true;
+      run.flasksTaken += 1;
+      run.oil = Math.min(run.oilMax + OIL_PER_FLASK, run.oil + OIL_PER_FLASK);
+      events.push('flask');
+      say(run, `Oil flask. +${OIL_PER_FLASK} seconds of light.`);
+    }
   }
-  return event;
+  for (const moth of run.mothsLeft) {
+    if (!moth.fed && at(moth, x, y)) {
+      moth.fed = true;
+      run.mothSips += 1;
+      run.oil = Math.max(0, run.oil - MOTH_SIP);
+      events.push('moth');
+      say(run, `A moth drinks from the flame. -${MOTH_SIP} seconds.`);
+    }
+  }
+  if (at(run.maze.gate, x, y)) {
+    if (run.hasKey) {
+      events.push('gate');
+      finishDepth(run);
+    } else {
+      events.push('locked');
+      say(run, 'The gate is locked. It wants the brass key first.');
+    }
+  }
+  return { moved: true, events };
 }
 
-export function winDepth(run) {
-  run.phase = 'won';
-  const parBonus = Math.max(0, Math.round((run.depth.parSeconds - run.seconds) * SCORE.parBonusPerSecond));
-  const oilBonus = Math.round(run.oil * SCORE.oilBonusPerPoint);
-  addScore(run, SCORE.depthClear + parBonus + oilBonus);
-  const efficient = run.moves <= Math.round(run.solutionLength * 1.35);
-  const swift = run.seconds <= run.depth.parSeconds;
-  run.winStats = {
-    seconds: run.seconds,
-    moves: run.moves,
-    solutionLength: run.solutionLength,
-    shardsGot: run.shardsGot,
-    shardsTotal: run.shards.length,
+export function finishDepth(run) {
+  const depth = depthOf(run);
+  run.finishedDepths.push({
+    name: depth.name,
+    moves: run.depthMoves,
+    seconds: Math.round(run.depthElapsed),
+    par: run.maze.par,
     oilLeft: Math.round(run.oil),
-    parBonus,
-    oilBonus,
-    depthScore: run.depthScore,
-    stars: 1 + (efficient ? 1 : 0) + (swift ? 1 : 0),
-    lastDepth: run.depthIndex >= DEPTHS.length - 1,
-  };
+  });
+  if (run.depthIndex >= DEPTHS.length - 1) {
+    run.phase = PHASES.won;
+    say(run, 'Morning, at last. The hollow lets you go.');
+  } else {
+    run.phase = PHASES.depthDone;
+    say(run, `${depth.name} behind you. The stair goes down.`);
+  }
 }
 
-// Click-to-walk: chart a route to a clicked cell and follow it cell by cell.
-export function walkTo(run, target) {
-  if (run.phase !== 'playing') return false;
-  const path = findPath(run.maze, run.player, target, blockedCells(run));
-  if (!path || path.length === 0) return false;
-  run.path = path;
-  run.queue = [];
+export function descend(run) {
+  if (run.phase !== PHASES.depthDone) return false;
+  run.phase = PHASES.playing;
+  enterDepth(run, run.depthIndex + 1);
   return true;
 }
 
-// Advance time: glide between cells, drain the lantern, follow queued steps.
-export function tickRun(run, dt) {
-  const events = [];
-  if (run.messageT > 0) run.messageT -= dt;
-  if (run.bumpT > 0) run.bumpT -= dt;
-  if (run.phase !== 'playing') return events;
-
-  if (run.started) {
-    run.seconds += dt;
-    run.oil = Math.max(0, run.oil - OIL.drainPerSecond * dt);
-    if (run.oil <= 0) {
-      run.phase = 'dark';
-      run.path = [];
-      run.queue = [];
-      events.push('dark');
-      return events;
-    }
+export function tick(run, dt) {
+  if (run.phase !== PHASES.playing) return;
+  run.elapsed += dt;
+  run.depthElapsed += dt;
+  const drain = run.depthIndex >= 2 ? 1.12 : 1;
+  run.oil -= dt * drain;
+  if (run.oil <= 0) {
+    run.oil = 0;
+    run.phase = PHASES.dark;
+    say(run, 'The lantern gutters out. The hollow keeps you.');
   }
-  if (run.glideT < 1) {
-    run.glideT = Math.min(1, run.glideT + dt / STEP_SECONDS);
-    return events;
-  }
-  const queued = run.queue.shift();
-  if (queued) {
-    const event = tryStep(run, queued.dx, queued.dy);
-    if (event) events.push(event);
-    return events;
-  }
-  const nextOnPath = run.path[0];
-  if (nextOnPath) {
-    const event = tryStep(run, nextOnPath.x - run.player.x, nextOnPath.y - run.player.y);
-    if (event && event !== 'bump' && event !== 'locked') run.path.shift();
-    else run.path = [];
-    if (event) events.push(event);
-  }
-  return events;
 }
 
-export function formatTime(seconds) {
-  const total = Math.floor(seconds);
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+export function retryDepth(run) {
+  run.phase = PHASES.playing;
+  enterDepth(run, run.depthIndex);
+  return run;
 }
 
-export function exploredShare(run) {
-  return run.visited.size / (run.maze.cols * run.maze.rows);
+export function scoreOf(run) {
+  const parTotal = run.finishedDepths.reduce((sum, d) => sum + d.par, 0);
+  const moveScore = Math.max(0, parTotal * 12 - run.moves * 4);
+  const timeScore = Math.max(0, 3000 - Math.round(run.elapsed) * 3);
+  const oilScore = run.finishedDepths.reduce((sum, d) => sum + d.oilLeft * 6, 0);
+  const flaskScore = run.flasksTaken * 90;
+  const mothScore = run.mothSips * -140;
+  return {
+    total: Math.max(0, moveScore + timeScore + oilScore + flaskScore + mothScore),
+    moveScore,
+    timeScore,
+    oilScore,
+    flaskScore,
+    mothScore,
+    parTotal,
+  };
+}
+
+export function formatClock(seconds) {
+  const whole = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(whole / 60);
+  const s = String(whole % 60).padStart(2, '0');
+  return `${m}:${s}`;
 }
