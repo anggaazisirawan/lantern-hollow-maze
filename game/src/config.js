@@ -1,56 +1,93 @@
-// Lantern Hollow tuning: palette, depths, and the lantern economy in one place.
+// The five depths of the hollow, shallowest first.
+// Oil is measured in seconds of lantern light; braiding knocks extra
+// walls down so a depth has loops to escape through, not one true path.
 
-export const PALETTE = {
-  night: '#0b0e1a',
-  panel: '#141a2e',
-  panelEdge: '#2b3557',
-  floor: '#1d2440',
-  floorSeen: '#27315a',
-  floorTrail: '#33407a',
-  wall: '#4a587f',
-  wallTop: '#7183b3',
-  wallShadow: '#232c4c',
-  moss: '#3f7d5c',
-  ember: '#ffb454',
-  emberHot: '#ffd98a',
-  exit: '#4fe3c1',
-  exitDeep: '#173f3a',
-  key: '#ffd166',
-  gate: '#8a5a2b',
-  shard: '#7ee0ff',
-  oil: '#ff9f43',
-  ink: '#eef1ff',
-  dim: '#9aa7cf',
-  danger: '#ff6b6b',
-};
+export const VIEW = { width: 960, height: 640 };
+export const HUD_HEIGHT = 64;
 
-// Five depths: the maze grows, braids more loops, and from depth 2 a brass
-// key hides in a dead end while a gate bars the way out.
 export const DEPTHS = [
-  { name: 'The Shallow Dark', cols: 17, rows: 11, braid: 0.10, shards: 5, flasks: 2, gate: false, parSeconds: 75 },
-  { name: 'Moss and Mortar', cols: 21, rows: 13, braid: 0.12, shards: 7, flasks: 3, gate: true, parSeconds: 110 },
-  { name: 'The Drowned Stair', cols: 25, rows: 15, braid: 0.14, shards: 9, flasks: 3, gate: true, parSeconds: 150 },
-  { name: 'Ember Vaults', cols: 29, rows: 17, braid: 0.16, shards: 11, flasks: 4, gate: true, parSeconds: 195 },
-  { name: 'The Hollow Heart', cols: 33, rows: 19, braid: 0.18, shards: 13, flasks: 5, gate: true, parSeconds: 250 },
+  {
+    name: 'The Root Cellar',
+    cols: 15,
+    rows: 11,
+    oil: 95,
+    braid: 0.10,
+    flasks: 2,
+    moths: 0,
+    stone: '#3a4a52',
+    stoneDark: '#24323a',
+    floor: '#18242b',
+    glow: '#ffb85c',
+    hint: 'Find the brass key. The gate drinks lamplight.',
+  },
+  {
+    name: 'Moth Gallery',
+    cols: 19,
+    rows: 13,
+    oil: 110,
+    braid: 0.14,
+    flasks: 3,
+    moths: 2,
+    stone: '#44503f',
+    stoneDark: '#2b3527',
+    floor: '#1a2117',
+    glow: '#ffc46b',
+    hint: 'Moths sip your oil. Walk around their wings.',
+  },
+  {
+    name: 'The Drowned Stair',
+    cols: 23,
+    rows: 15,
+    oil: 125,
+    braid: 0.17,
+    flasks: 3,
+    moths: 3,
+    stone: '#33465e',
+    stoneDark: '#1f2d3f',
+    floor: '#121c28',
+    glow: '#ffd27a',
+    hint: 'Water eats the light faster down here.',
+  },
+  {
+    name: 'Ember Vaults',
+    cols: 27,
+    rows: 17,
+    oil: 140,
+    braid: 0.20,
+    flasks: 4,
+    moths: 4,
+    stone: '#5a3d33',
+    stoneDark: '#3a261e',
+    floor: '#211511',
+    glow: '#ffab4a',
+    hint: 'Every flask is a detour worth pricing.',
+  },
+  {
+    name: 'Heart of the Hollow',
+    cols: 31,
+    rows: 19,
+    oil: 160,
+    braid: 0.23,
+    flasks: 5,
+    moths: 5,
+    stone: '#4c3a5e',
+    stoneDark: '#302240',
+    floor: '#1b1426',
+    glow: '#ffe08a',
+    hint: 'One last key. One last gate. Then morning.',
+  },
 ];
 
-export const OIL = {
-  max: 100,
-  start: 82,
-  drainPerSecond: 0.38,
-  drainPerStep: 0.08,
-  flask: 34,
-  lowWarning: 26,
-};
+export const OIL_PER_FLASK = 26;
+export const MOTH_SIP = 7;
+export const STEP_SECONDS = 0.16;
 
-export const SCORE = {
-  shard: 100,
-  flask: 25,
-  key: 150,
-  depthClear: 500,
-  oilBonusPerPoint: 4,
-  parBonusPerSecond: 6,
+export const PALETTE = {
+  ink: '#0b0f14',
+  parchment: '#f3e5c3',
+  parchmentDim: '#c9b48a',
+  brass: '#d9a441',
+  brassBright: '#ffd27a',
+  danger: '#ff7a5c',
+  moss: '#8fce6e',
 };
-
-export const STEP_SECONDS = 0.16; // one cell of walking, gliding not teleporting
-export const LIGHT_RADIUS_CELLS = 4.6;
