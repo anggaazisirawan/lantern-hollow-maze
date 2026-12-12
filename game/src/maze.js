@@ -1,40 +1,41 @@
-// Maze generation: a carved, braided labyrinth that is always solvable,
-// with the exit, key, gate, flasks and shards placed for a good run.
+// Maze growing: a recursive backtracker carves a perfect maze, then
+// braiding removes a share of the remaining walls so the hollow has
+// loops. Breadth-first distances decide where the key, the gate, the
+// oil flasks and the moths sleep, so every depth is fair by design:
+// the gate is the farthest walk from the door, the key is far but
+// never past the gate, and flasks reward the long way round.
 
-import { makeRng } from './random.js';
+export const NORTH = 1;
+export const EAST = 2;
+export const SOUTH = 4;
+export const WEST = 8;
 
 export const DIRS = [
-  { name: 'north', dx: 0, dy: -1, wall: 'n', opposite: 's' },
-  { name: 'east', dx: 1, dy: 0, wall: 'e', opposite: 'w' },
-  { name: 'south', dx: 0, dy: 1, wall: 's', opposite: 'n' },
-  { name: 'west', dx: -1, dy: 0, wall: 'w', opposite: 'e' },
+  { dx: 0, dy: -1, wall: NORTH, opposite: SOUTH, name: 'north' },
+  { dx: 1, dy: 0, wall: EAST, opposite: WEST, name: 'east' },
+  { dx: 0, dy: 1, wall: SOUTH, opposite: NORTH, name: 'south' },
+  { dx: -1, dy: 0, wall: WEST, opposite: EAST, name: 'west' },
 ];
 
-export const cellKey = (x, y) => `${x},${y}`;
-export const inBounds = (maze, x, y) => x >= 0 && y >= 0 && x < maze.cols && y < maze.rows;
-export const cellAt = (maze, x, y) => maze.cells[y * maze.cols + x];
-
-function blankCells(cols, rows) {
-  const cells = [];
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      cells.push({ x, y, walls: { n: true, e: true, s: true, w: true }, moss: 0 });
-    }
-  }
-  return cells;
+export function cellIndex(cols, x, y) {
+  return y * cols + x;
 }
 
-// Iterative recursive-backtracker carving: a perfect maze, one route
-// between any two cells, before braiding opens some loops.
-function carveMaze(maze, rng) {
-  const visited = new Set([cellKey(0, maze.rows - 1)]);
-  const stack = [{ x: 0, y: maze.rows - 1 }];
+export function inside(cols, rows, x, y) {
+  return x >= 0 && y >= 0 && x < cols && y < rows;
+}
+
+function carve(cols, rows, rng) {
+  const walls = new Uint8Array(cols * rows).fill(NORTH | EAST | SOUTH | WEST);
+  const seen = new Uint8Array(cols * rows);
+  const stack = [{ x: 0, y: 0 }];
+  seen[0] = 1;
   while (stack.length > 0) {
     const here = stack[stack.length - 1];
-    const options = DIRS.filter((d) => {
-      const nx = here.x + d.dx;
-      const ny = here.y + d.dy;
-      return inBounds(maze, nx, ny) && !visited.has(cellKey(nx, ny));
+    const options = DIRS.filter((dir) => {
+      const nx = here.x + dir.dx;
+      const ny = here.y + dir.dy;
+      return inside(cols, rows, nx, ny) && !seen[cellIndex(cols, nx, ny)];
     });
     if (options.length === 0) {
       stack.pop();
@@ -43,156 +44,155 @@ function carveMaze(maze, rng) {
     const dir = rng.pick(options);
     const nx = here.x + dir.dx;
     const ny = here.y + dir.dy;
-    cellAt(maze, here.x, here.y).walls[dir.wall] = false;
-    cellAt(maze, nx, ny).walls[dir.opposite] = false;
-    visited.add(cellKey(nx, ny));
+    walls[cellIndex(cols, here.x, here.y)] &= ~dir.wall;
+    walls[cellIndex(cols, nx, ny)] &= ~dir.opposite;
+    seen[cellIndex(cols, nx, ny)] = 1;
     stack.push({ x: nx, y: ny });
   }
+  return walls;
 }
 
-// Braiding knocks out some dead-end walls so wrong turns loop back instead
-// of always ending in a cul-de-sac: route choice starts to matter.
-function braidMaze(maze, rng, braid) {
-  for (const cell of maze.cells) {
-    const open = DIRS.filter((d) => !cell.walls[d.wall]);
-    if (open.length !== 1 || rng.next() > braid) continue;
-    const closed = DIRS.filter((d) => {
-      const nx = cell.x + d.dx;
-      const ny = cell.y + d.dy;
-      return cell.walls[d.wall] && inBounds(maze, nx, ny);
-    });
-    if (closed.length === 0) continue;
-    const dir = rng.pick(closed);
-    cell.walls[dir.wall] = false;
-    cellAt(maze, cell.x + dir.dx, cell.y + dir.dy).walls[dir.opposite] = false;
+function braid(cols, rows, walls, rng, share) {
+  let knocked = 0;
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      for (const dir of [DIRS[1], DIRS[2]]) {
+        const nx = x + dir.dx;
+        const ny = y + dir.dy;
+        if (!inside(cols, rows, nx, ny)) continue;
+        const here = cellIndex(cols, x, y);
+        if ((walls[here] & dir.wall) === 0) continue;
+        if (!rng.chance(share)) continue;
+        walls[here] &= ~dir.wall;
+        walls[cellIndex(cols, nx, ny)] &= ~dir.opposite;
+        knocked += 1;
+      }
+    }
   }
+  return knocked;
 }
 
-export function openNeighbours(maze, x, y, blocked = null) {
-  const cell = cellAt(maze, x, y);
-  const result = [];
+export function openNeighbours(maze, x, y) {
+  const { cols, rows, walls } = maze;
+  const here = walls[cellIndex(cols, x, y)];
+  const out = [];
   for (const dir of DIRS) {
-    if (cell.walls[dir.wall]) continue;
+    if (here & dir.wall) continue;
     const nx = x + dir.dx;
     const ny = y + dir.dy;
-    if (!inBounds(maze, nx, ny)) continue;
-    if (blocked && blocked.has(cellKey(nx, ny))) continue;
-    result.push({ x: nx, y: ny, dir });
+    if (inside(cols, rows, nx, ny)) out.push({ x: nx, y: ny, dir });
   }
-  return result;
+  return out;
 }
 
-// Breadth-first distances from a cell; `blocked` cells cannot be entered.
-export function distanceMap(maze, from, blocked = null) {
-  const dist = new Map([[cellKey(from.x, from.y), 0]]);
-  const queue = [from];
-  for (let head = 0; head < queue.length; head++) {
+export function distancesFrom(maze, sx, sy) {
+  const { cols, rows } = maze;
+  const dist = new Int32Array(cols * rows).fill(-1);
+  const queue = [{ x: sx, y: sy }];
+  dist[cellIndex(cols, sx, sy)] = 0;
+  for (let head = 0; head < queue.length; head += 1) {
     const here = queue[head];
-    const d = dist.get(cellKey(here.x, here.y));
-    for (const next of openNeighbours(maze, here.x, here.y, blocked)) {
-      const key = cellKey(next.x, next.y);
-      if (!dist.has(key)) {
-        dist.set(key, d + 1);
-        queue.push(next);
-      }
+    const d = dist[cellIndex(cols, here.x, here.y)];
+    for (const next of openNeighbours(maze, here.x, here.y)) {
+      const idx = cellIndex(cols, next.x, next.y);
+      if (dist[idx] !== -1) continue;
+      dist[idx] = d + 1;
+      queue.push(next);
     }
   }
   return dist;
 }
 
-// The shortest walking route between two cells, as a list of cells to enter.
-export function findPath(maze, from, to, blocked = null) {
-  if (from.x === to.x && from.y === to.y) return [];
-  const parent = new Map([[cellKey(from.x, from.y), null]]);
-  const queue = [from];
-  for (let head = 0; head < queue.length; head++) {
-    const here = queue[head];
-    if (here.x === to.x && here.y === to.y) break;
-    for (const next of openNeighbours(maze, here.x, here.y, blocked)) {
-      const key = cellKey(next.x, next.y);
-      if (!parent.has(key)) {
-        parent.set(key, here);
-        queue.push(next);
+export function shortestPath(maze, sx, sy, tx, ty) {
+  const { cols } = maze;
+  const dist = distancesFrom(maze, tx, ty);
+  if (dist[cellIndex(cols, sx, sy)] < 0) return null;
+  const path = [{ x: sx, y: sy }];
+  let { x, y } = { x: sx, y: sy };
+  while (x !== tx || y !== ty) {
+    const here = dist[cellIndex(cols, x, y)];
+    const step = openNeighbours(maze, x, y).find(
+      (n) => dist[cellIndex(cols, n.x, n.y)] === here - 1,
+    );
+    if (!step) return null;
+    x = step.x;
+    y = step.y;
+    path.push({ x, y });
+  }
+  return path;
+}
+
+function farthestCell(cols, rows, dist, taken) {
+  let best = null;
+  let bestDist = -1;
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      const idx = cellIndex(cols, x, y);
+      if (taken.has(idx)) continue;
+      if (dist[idx] > bestDist) {
+        bestDist = dist[idx];
+        best = { x, y };
       }
     }
   }
-  if (!parent.has(cellKey(to.x, to.y))) return null;
-  const path = [];
-  let cursor = { x: to.x, y: to.y };
-  while (cursor && !(cursor.x === from.x && cursor.y === from.y)) {
-    path.push(cursor);
-    cursor = parent.get(cellKey(cursor.x, cursor.y));
-  }
-  return path.reverse();
+  return best;
 }
 
-function deadEnds(maze) {
-  return maze.cells.filter((cell) => DIRS.filter((d) => !cell.walls[d.wall]).length === 1);
-}
-
-// Build one depth: maze, start, exit, optional key+gate, flasks, shards.
-// The gate sits on the solution route; the key is guaranteed reachable
-// without crossing it, so the run is always completable.
-export function generateDepth(depth, seed) {
-  const rng = makeRng(`${seed}:depth`);
-  const maze = { cols: depth.cols, rows: depth.rows, cells: blankCells(depth.cols, depth.rows) };
-  carveMaze(maze, rng);
-  braidMaze(maze, rng, depth.braid);
-  for (const cell of maze.cells) cell.moss = rng.next();
-
-  const start = { x: 0, y: depth.rows - 1 };
-  const fromStart = distanceMap(maze, start);
-  // The exit is the farthest reachable cell in the top-right half: worth finding.
-  let exit = start;
-  let bestScore = -1;
-  for (const cell of maze.cells) {
-    const d = fromStart.get(cellKey(cell.x, cell.y)) ?? 0;
-    const score = d + cell.x * 0.6 - cell.y * 0.6;
-    if (score > bestScore) {
-      bestScore = score;
-      exit = { x: cell.x, y: cell.y };
+function scatteredCells(cols, rows, dist, rng, count, taken, minDist) {
+  const candidates = [];
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      const idx = cellIndex(cols, x, y);
+      if (taken.has(idx) || dist[idx] < minDist) continue;
+      candidates.push({ x, y, d: dist[idx] });
     }
   }
-  const solution = findPath(maze, start, exit) ?? [];
+  const shuffled = rng.shuffle(candidates);
+  shuffled.sort((a, b) => b.d - a.d);
+  const chosen = [];
+  for (const cell of shuffled) {
+    if (chosen.length >= count) break;
+    const tooClose = chosen.some(
+      (c) => Math.abs(c.x - cell.x) + Math.abs(c.y - cell.y) < 4,
+    );
+    if (tooClose) continue;
+    chosen.push({ x: cell.x, y: cell.y });
+    taken.add(cellIndex(cols, cell.x, cell.y));
+  }
+  return chosen;
+}
 
-  const taken = new Set([cellKey(start.x, start.y), cellKey(exit.x, exit.y)]);
-  let gate = null;
+export function generateMaze(depth, rng) {
+  const { cols, rows } = depth;
+  const walls = carve(cols, rows, rng);
+  const loops = braid(cols, rows, walls, rng, depth.braid);
+  const maze = { cols, rows, walls, loops };
+  const start = { x: 0, y: rows - 1 };
+  const dist = distancesFrom(maze, start.x, start.y);
+  const taken = new Set([cellIndex(cols, start.x, start.y)]);
+  const gate = farthestCell(cols, rows, dist, taken);
+  taken.add(cellIndex(cols, gate.x, gate.y));
+  // The key hides far from the door, but on a different branch than
+  // the gate where the maze allows it: rank cells by door-distance
+  // plus gate-distance so the walk visits both ends of the hollow.
+  const gateDist = distancesFrom(maze, gate.x, gate.y);
   let key = null;
-  if (depth.gate && solution.length > 12) {
-    const gateIndex = Math.floor(solution.length * 0.62);
-    gate = solution[gateIndex];
-    const blocked = new Set([cellKey(gate.x, gate.y)]);
-    const reachable = distanceMap(maze, start, blocked);
-    const onSolution = new Set(solution.map((c) => cellKey(c.x, c.y)));
-    const keySpots = deadEnds(maze)
-      .filter((c) => reachable.has(cellKey(c.x, c.y)) && !taken.has(cellKey(c.x, c.y)))
-      .sort((a, b) => (onSolution.has(cellKey(a.x, a.y)) ? 1 : 0) - (onSolution.has(cellKey(b.x, b.y)) ? 1 : 0)
-        || (reachable.get(cellKey(b.x, b.y)) ?? 0) - (reachable.get(cellKey(a.x, a.y)) ?? 0));
-    if (keySpots.length > 0) {
-      key = { x: keySpots[0].x, y: keySpots[0].y };
-      taken.add(cellKey(key.x, key.y));
-      taken.add(cellKey(gate.x, gate.y));
-    } else {
-      gate = null;
+  let keyScore = -1;
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      const idx = cellIndex(cols, x, y);
+      if (taken.has(idx)) continue;
+      const score = dist[idx] * 2 + gateDist[idx] + rng.range(0, 3);
+      if (score > keyScore) {
+        keyScore = score;
+        key = { x, y };
+      }
     }
   }
-
-  const ends = rng.shuffle(deadEnds(maze).filter((c) => !taken.has(cellKey(c.x, c.y))));
-  const flasks = [];
-  for (const cell of ends) {
-    if (flasks.length >= depth.flasks) break;
-    flasks.push({ x: cell.x, y: cell.y, taken: false });
-    taken.add(cellKey(cell.x, cell.y));
-  }
-  const shardSpots = rng.shuffle(maze.cells.filter((c) => !taken.has(cellKey(c.x, c.y))
-    && (fromStart.get(cellKey(c.x, c.y)) ?? 0) > 4));
-  const shards = [];
-  for (const cell of shardSpots) {
-    if (shards.length >= depth.shards) break;
-    if (shards.some((s) => Math.abs(s.x - cell.x) + Math.abs(s.y - cell.y) < 4)) continue;
-    shards.push({ x: cell.x, y: cell.y, taken: false });
-    taken.add(cellKey(cell.x, cell.y));
-  }
-
-  return { maze, start, exit, gate, key, flasks, shards, solutionLength: solution.length, solution };
+  taken.add(cellIndex(cols, key.x, key.y));
+  const flasks = scatteredCells(cols, rows, dist, rng, depth.flasks, taken, 5);
+  const moths = scatteredCells(cols, rows, dist, rng, depth.moths, taken, 7);
+  const par = (dist[cellIndex(cols, key.x, key.y)]
+    + gateDist[cellIndex(cols, key.x, key.y)]);
+  return { ...maze, start, gate, key, flasks, moths, par };
 }
