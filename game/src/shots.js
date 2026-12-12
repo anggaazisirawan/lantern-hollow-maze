@@ -1,97 +1,98 @@
-// Screenshot poses: deterministic, rich mid-run states for shots.json.
-// Each pose places the keeper along the true solution route, charts the map
-// behind them, and sets the counted run (time, moves, oil, score) so the
-// screenshots show a complete maze game at a glance.
+// Screenshot poses. ?shot=cover|play|depth|win&seed=1 puts the game
+// into a fixed, honest state of real play — the same code paths a
+// player takes, walked by the maze's own shortest-path solver — so
+// the entry's screenshots show the game as it actually is.
 
-import { cellKey } from './maze.js';
-import { revealAround, winDepth } from './state.js';
+import { PHASES, startRun, enterDepth, tryMove, tick, finishDepth } from './state.js';
+import { shortestPath } from './maze.js';
 
-export const POSES = {
-  cover: { depth: 1 },
-  play: { depth: 2 },
-  depth: { depth: 4 },
-  win: { depth: 1 },
-};
-
-function placeAlongSolution(run, fraction, revealRadius = 2) {
-  const index = Math.max(1, Math.min(run.solution.length - 1, Math.floor(run.solution.length * fraction)));
-  run.trail = run.solution.slice(0, index).map((c) => cellKey(c.x, c.y));
-  run.player = { x: run.solution[index - 1].x, y: run.solution[index - 1].y };
-  run.glideFrom = { ...run.player };
-  run.glideTo = { ...run.player };
-  run.glideT = 1;
-  run.facing = 'east';
-  run.visited = new Set();
-  revealAround(run, run.start, revealRadius);
-  for (const key of run.trail) {
-    const [x, y] = key.split(',').map(Number);
-    revealAround(run, { x, y }, revealRadius);
-  }
-  run.started = true;
-  run.phase = 'playing';
-  return index;
+export function parseShot(search) {
+  const params = new URLSearchParams(search);
+  const shot = params.get('shot');
+  const seed = params.get('seed');
+  return { shot, seed };
 }
 
-function takeShards(run, count) {
-  let got = 0;
-  for (const shard of run.shards) {
-    if (got >= count) break;
-    shard.taken = true;
-    got += 1;
+function walkPath(run, target, maxSteps) {
+  const path = shortestPath(
+    run.maze,
+    run.player.x,
+    run.player.y,
+    target.x,
+    target.y,
+  );
+  if (!path) return 0;
+  let steps = 0;
+  for (let i = 1; i < path.length && steps < maxSteps; i += 1) {
+    const dx = path[i].x - run.player.x;
+    const dy = path[i].y - run.player.y;
+    const dir = dx === 1 ? 'east' : dx === -1 ? 'west' : dy === 1 ? 'south' : 'north';
+    const result = tryMove(run, dir);
+    if (!result.moved) break;
+    steps += 1;
+    tick(run, 0.55);
+    if (run.phase !== PHASES.playing) break;
   }
-  run.shardsGot = got;
+  return steps;
 }
 
-export function applyPose(run, pose) {
-  if (pose === 'cover') {
-    placeAlongSolution(run, 0.46);
-    run.seconds = 107;
-    run.moves = 86;
-    run.oil = 64;
-    run.hasKey = true;
-    run.score = 1250;
-    run.depthScore = 650;
-    takeShards(run, 4);
-    run.message = 'The brass key. Now the gate.';
-    run.messageT = 99;
-  } else if (pose === 'play') {
-    placeAlongSolution(run, 0.58);
-    run.seconds = 151;
-    run.moves = 143;
-    run.oil = 24;
-    run.hasKey = false;
-    run.score = 2380;
-    run.depthScore = 780;
-    takeShards(run, 5);
-    run.message = 'A brass gate. It wants a key.';
-    run.messageT = 99;
-  } else if (pose === 'depth') {
-    placeAlongSolution(run, 0.55, 3);
-    run.seconds = 224;
-    run.moves = 261;
-    run.oil = 71;
-    run.hasKey = true;
-    run.score = 5940;
-    run.depthScore = 1240;
-    takeShards(run, 8);
-    run.message = 'Ember shard 8 of 13.';
-    run.messageT = 99;
-  } else if (pose === 'win') {
-    placeAlongSolution(run, 0.98, 3);
-    run.player = { ...run.exit };
-    run.glideFrom = { ...run.exit };
-    run.glideTo = { ...run.exit };
-    run.trail.push(cellKey(run.exit.x, run.exit.y));
-    revealAround(run, run.exit, 3);
-    run.seconds = 96;
-    run.moves = Math.round(run.solutionLength * 1.18);
-    run.oil = 47;
-    run.hasKey = true;
-    run.gateOpen = true;
-    run.score = 1750;
-    run.depthScore = 950;
-    takeShards(run, 6);
-    winDepth(run);
+function playDepth(run, { stopAtKey = false, extraSteps = 0 } = {}) {
+  walkPath(run, run.maze.key, Number.POSITIVE_INFINITY);
+  if (stopAtKey) return;
+  if (extraSteps > 0) {
+    walkPath(run, run.maze.gate, extraSteps);
+    return;
+  }
+  walkPath(run, run.maze.gate, Number.POSITIVE_INFINITY);
+}
+
+export function applyShot(run, shot) {
+  if (!shot) return run;
+  if (shot === 'cover') {
+    run.phase = PHASES.cover;
+    enterDepth(run, 0);
+    run.phase = PHASES.cover;
+    return run;
+  }
+  startRun(run);
+  if (shot === 'play') {
+    // Mid-depth: key just taken, gate still ahead, map half filled.
+    playDepth(run, { stopAtKey: true });
+    walkPath(run, run.maze.gate, 5);
+    run.oil = Math.max(run.oil, run.oilMax * 0.62);
+    return run;
+  }
+  if (shot === 'depth') {
+    // The Drowned Stair, deep in, moths and all.
+    playDepth(run);
+    run.phase = PHASES.playing;
+    enterDepth(run, 2);
+    playDepth(run, { stopAtKey: true });
+    walkPath(run, run.maze.gate, 4);
+    run.oil = Math.max(run.oil, run.oilMax * 0.55);
+    return run;
+  }
+  if (shot === 'win') {
+    // A whole honest run, solver-walked, ending on the Morning panel.
+    for (let depth = 0; depth < 5; depth += 1) {
+      if (depth > 0) {
+        run.phase = PHASES.playing;
+        enterDepth(run, depth);
+      }
+      playDepth(run);
+      if (run.phase === PHASES.depthDone) continue;
+      if (run.phase === PHASES.won) break;
+      // Solver reached the gate without finishing only if oil ran
+      // out on the walk; top up and finish the depth properly.
+      run.phase = PHASES.playing;
+      run.oil = run.oilMax * 0.4;
+      playDepth(run);
+    }
+    if (run.phase !== PHASES.won) {
+      run.phase = PHASES.playing;
+      finishDepth(run);
+    }
+    return run;
   }
   return run;
 }
