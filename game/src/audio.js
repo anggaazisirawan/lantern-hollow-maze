@@ -1,56 +1,90 @@
-// Synthesised sound: no audio files, just oscillators with soft envelopes.
+// Small synthesized sounds — no audio files, just oscillators with
+// envelopes. The context is created on the first user gesture, as
+// browsers require, and everything degrades to silence without it.
 
-let context = null;
-let muted = false;
+export function createAudio() {
+  let ctx = null;
+  let muted = false;
+  let hum = null;
 
-export function setMuted(value) {
-  muted = value;
-}
-export function isMuted() {
-  return muted;
-}
-
-function ensureContext() {
-  if (!context) {
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return null;
-    context = new AudioCtor();
+  function ensure() {
+    if (ctx || typeof window === 'undefined') return ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    ctx = new AC();
+    return ctx;
   }
-  if (context.state === 'suspended') context.resume();
-  return context;
-}
 
-function tone(freq, seconds, type = 'sine', gain = 0.08, when = 0, slideTo = null) {
-  const ctx = ensureContext();
-  if (!ctx || muted) return;
-  const start = ctx.currentTime + when;
-  const osc = ctx.createOscillator();
-  const amp = ctx.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(freq, start);
-  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, start + seconds);
-  amp.gain.setValueAtTime(0, start);
-  amp.gain.linearRampToValueAtTime(gain, start + 0.012);
-  amp.gain.exponentialRampToValueAtTime(0.0001, start + seconds);
-  osc.connect(amp).connect(ctx.destination);
-  osc.start(start);
-  osc.stop(start + seconds + 0.02);
-}
-
-export function playEvent(event) {
-  if (muted) return;
-  switch (event) {
-    case 'step': tone(190, 0.05, 'triangle', 0.015); break;
-    case 'bump': tone(90, 0.09, 'square', 0.03); break;
-    case 'locked': tone(140, 0.14, 'square', 0.04); tone(110, 0.16, 'square', 0.04, 0.09); break;
-    case 'shard': tone(880, 0.16, 'sine', 0.06); tone(1318, 0.22, 'sine', 0.05, 0.07); break;
-    case 'flask': tone(520, 0.18, 'sine', 0.06, 0, 780); break;
-    case 'key': tone(1046, 0.14, 'triangle', 0.07); tone(1568, 0.24, 'triangle', 0.06, 0.09); break;
-    case 'unlock': tone(392, 0.16, 'square', 0.04); tone(587, 0.26, 'triangle', 0.07, 0.12); break;
-    case 'dark': tone(320, 0.7, 'sine', 0.07, 0, 70); break;
-    case 'win':
-      [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.34, 'triangle', 0.07, i * 0.11));
-      break;
-    default: break;
+  function tone(freq, seconds, type, gain, slideTo) {
+    if (muted || !ensure()) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const amp = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + seconds);
+    amp.gain.setValueAtTime(0.0001, t);
+    amp.gain.exponentialRampToValueAtTime(gain, t + 0.015);
+    amp.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+    osc.connect(amp).connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + seconds + 0.05);
   }
+
+  return {
+    unlock() {
+      const c = ensure();
+      if (c && c.state === 'suspended') c.resume();
+    },
+    toggleMute() {
+      muted = !muted;
+      if (muted && hum) {
+        hum.stop();
+        hum = null;
+      }
+      return muted;
+    },
+    get muted() {
+      return muted;
+    },
+    step() {
+      tone(180 + Math.random() * 40, 0.07, 'triangle', 0.05, 120);
+    },
+    bump() {
+      tone(90, 0.12, 'sine', 0.10, 60);
+    },
+    key() {
+      tone(880, 0.18, 'sine', 0.10);
+      setTimeout(() => tone(1318, 0.28, 'sine', 0.09), 90);
+    },
+    flask() {
+      tone(520, 0.22, 'sine', 0.09, 780);
+    },
+    moth() {
+      tone(1400, 0.30, 'sawtooth', 0.025, 700);
+    },
+    locked() {
+      tone(220, 0.16, 'square', 0.05, 180);
+      setTimeout(() => tone(220, 0.16, 'square', 0.05, 180), 140);
+    },
+    gate() {
+      [392, 523, 659, 784].forEach((freq, i) => {
+        setTimeout(() => tone(freq, 0.4, 'triangle', 0.10), i * 120);
+      });
+    },
+    dark() {
+      tone(440, 1.1, 'sine', 0.09, 110);
+    },
+    startHum() {
+      if (muted || hum || !ensure()) return;
+      const osc = ctx.createOscillator();
+      const amp = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 58;
+      amp.gain.value = 0.012;
+      osc.connect(amp).connect(ctx.destination);
+      osc.start();
+      hum = osc;
+    },
+  };
 }
