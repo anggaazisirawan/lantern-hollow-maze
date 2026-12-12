@@ -1,126 +1,147 @@
-// Lantern Hollow boot: canvas, game loop, and wiring input to the run.
+// Boot and the frame loop. The game logic lives in state.js, the
+// painting in render.js; this file only wires them to the page,
+// the clock and the player's hands.
 
-import { isMuted, playEvent, setMuted } from './audio.js';
-import { attachInput } from './input.js';
-import { buttonAt, cellFromPoint, computeLayout, drawGame } from './render.js';
-import { POSES, applyPose } from './shots.js';
-import { createRun, tickRun, walkTo } from './state.js';
+import { VIEW } from './config.js';
+import {
+  PHASES,
+  createRun,
+  startRun,
+  enterDepth,
+  tryMove,
+  tick,
+  descend,
+  retryDepth,
+} from './state.js';
+import { render, boardGeometry } from './render.js';
+import { attachInput, directionToward } from './input.js';
+import { createAudio } from './audio.js';
+import { parseShot, applyShot } from './shots.js';
+import { dailySeed } from './random.js';
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
+const canvas = document.getElementById('stage');
 const ctx = canvas.getContext('2d');
-const params = new URLSearchParams(location.search);
-const pose = params.get('shot');
-const seed = params.get('seed') ?? (pose ? '1' : String(Math.floor(Math.random() * 1e9)));
+canvas.width = VIEW.width;
+canvas.height = VIEW.height;
 
-let run = createRun(seed, pose && POSES[pose] ? POSES[pose].depth : Number(params.get('depth') ?? 0));
-if (pose && POSES[pose]) applyPose(run, pose);
-let layout = computeLayout(run, innerWidth, innerHeight);
-let heldDir = null;
-let lastStatus = '';
+const { shot, seed } = parseShot(window.location.search);
+const run = createRun(seed ?? dailySeed());
+enterDepth(run, 0);
+run.phase = PHASES.cover;
+applyShot(run, shot);
 
-function resize() {
-  const dpr = Math.min(2, devicePixelRatio || 1);
-  canvas.width = Math.round(innerWidth * dpr);
-  canvas.height = Math.round(innerHeight * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  layout = computeLayout(run, innerWidth, innerHeight);
+const audio = createAudio();
+let lastFrame = performance.now();
+let stepCooldown = 0;
+const queuedDirs = [];
+
+function soundFor(events) {
+  if (!events) return;
+  if (events.includes('key')) audio.key();
+  else if (events.includes('flask')) audio.flask();
+  else if (events.includes('moth')) audio.moth();
+  else if (events.includes('locked')) audio.locked();
+  else if (events.includes('gate')) audio.gate();
+  else audio.step();
 }
-addEventListener('resize', resize);
-resize();
 
-function announce() {
-  const text = run.phase === 'title'
-    ? 'Lantern Hollow. Press Enter or click Light the lantern to begin.'
-    : run.phase === 'won'
-      ? `Depth cleared in ${Math.round(run.seconds)} seconds with ${run.moves} moves.`
-      : run.phase === 'dark'
-        ? 'The lantern died. Press R to relight it.'
-        : run.message || `Depth ${run.depthIndex + 1}. Find the glowing exit.`;
-  if (text !== lastStatus) {
-    lastStatus = text;
-    status.textContent = text;
+function doMove(dir) {
+  audio.unlock();
+  if (run.phase === PHASES.cover) {
+    startRun(run);
+    audio.startHum();
+    return;
+  }
+  if (run.phase !== PHASES.playing) return;
+  if (stepCooldown > 0) {
+    if (queuedDirs.length < 3) queuedDirs.push(dir);
+    return;
+  }
+  const result = tryMove(run, dir);
+  if (result.moved) {
+    stepCooldown = 0.13;
+    soundFor(result.events);
+  } else if (result.reason === 'wall') {
+    audio.bump();
   }
 }
 
-function startPlaying() {
-  if (run.phase === 'title') run.phase = 'playing';
+function confirm() {
+  audio.unlock();
+  if (run.phase === PHASES.cover || run.phase === PHASES.won) {
+    startRun(run);
+    audio.startHum();
+  } else if (run.phase === PHASES.depthDone) {
+    descend(run);
+    audio.gate();
+  } else if (run.phase === PHASES.dark) {
+    startRun(run);
+  }
 }
 
-function restartDepth() {
-  const carried = run.score - run.depthScore;
-  run = createRun(seed, run.depthIndex, carried);
-  run.phase = 'playing';
-  layout = computeLayout(run, innerWidth, innerHeight);
-}
-
-function nextDepth() {
-  if (run.phase !== 'won') return;
-  const next = run.winStats.lastDepth ? 0 : run.depthIndex + 1;
-  run = createRun(run.winStats.lastDepth ? `${seed}-again` : seed, next, run.winStats.lastDepth ? 0 : run.score);
-  run.phase = 'playing';
-  layout = computeLayout(run, innerWidth, innerHeight);
-}
-
-function pressButton(id) {
-  if (id === 'start') startPlaying();
-  else if (id === 'next') nextDepth();
-  else if (id === 'restart') restartDepth();
-  else if (id === 'mute') setMuted(!isMuted());
+function tap(px, py) {
+  audio.unlock();
+  if (run.phase !== PHASES.playing) {
+    confirm();
+    return;
+  }
+  const geo = boardGeometry(run.maze);
+  const cell = {
+    x: Math.floor((px - geo.x) / geo.tile),
+    y: Math.floor((py - geo.y) / geo.tile),
+  };
+  const dir = directionToward(run.player, cell);
+  if (dir) doMove(dir);
 }
 
 attachInput(canvas, {
-  onDirection(dir) {
-    heldDir = dir;
-    if (run.phase === 'title') startPlaying();
-    run.path = [];
-    if (run.queue.length < 2) run.queue.push(dir);
-  },
-  onRelease() {
-    heldDir = null;
-  },
-  onConfirm() {
-    if (run.phase === 'title') startPlaying();
-    else if (run.phase === 'won') nextDepth();
-    else if (run.phase === 'dark') restartDepth();
-  },
-  onRestart: restartDepth,
-  onMute() {
-    setMuted(!isMuted());
-  },
-  onNext: nextDepth,
-  onClick(px, py) {
-    const button = buttonAt(layout, px, py);
-    if (button) {
-      pressButton(button.id);
-      return;
+  move: doMove,
+  confirm,
+  retry() {
+    if (run.phase === PHASES.playing || run.phase === PHASES.dark) {
+      retryDepth(run);
     }
-    if (run.phase === 'title') {
-      startPlaying();
-      return;
-    }
-    const cell = cellFromPoint(layout, run, px, py);
-    if (cell && walkTo(run, cell)) playEvent('step');
   },
-  onSwipe(px, py) {
-    const cell = cellFromPoint(layout, run, px, py);
-    if (cell) walkTo(run, cell);
+  mute() {
+    const muted = audio.toggleMute();
+    run.message = muted ? 'Sound off. The dark is quieter.' : 'Sound on.';
   },
+  tap,
 });
 
-let previous = performance.now();
+function fitCanvas() {
+  const scale = Math.min(
+    window.innerWidth / VIEW.width,
+    window.innerHeight / VIEW.height,
+  );
+  canvas.style.width = `${Math.floor(VIEW.width * scale)}px`;
+  canvas.style.height = `${Math.floor(VIEW.height * scale)}px`;
+}
+window.addEventListener('resize', fitCanvas);
+fitCanvas();
+
+let wasPlaying = false;
 function frame(now) {
-  const dt = Math.min(0.05, (now - previous) / 1000);
-  previous = now;
-  if (!pose) {
-    if (heldDir && run.phase === 'playing' && run.glideT >= 1 && run.queue.length === 0) {
-      run.queue.push(heldDir);
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  stepCooldown = Math.max(0, stepCooldown - dt);
+  if (stepCooldown === 0 && queuedDirs.length > 0 && run.phase === PHASES.playing) {
+    const dir = queuedDirs.shift();
+    const result = tryMove(run, dir);
+    if (result.moved) {
+      stepCooldown = 0.13;
+      soundFor(result.events);
     }
-    for (const event of tickRun(run, dt)) playEvent(event);
   }
-  layout = computeLayout(run, innerWidth, innerHeight);
-  drawGame(ctx, run, layout, pose ? 12.34 : now / 1000, isMuted());
-  announce();
+  const before = run.phase;
+  tick(run, dt);
+  if (before === PHASES.playing && run.phase === PHASES.dark) audio.dark();
+  wasPlaying = run.phase === PHASES.playing;
+  void wasPlaying;
+  render(ctx, run, now / 1000);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
+
+// Handy for curious players in the console; harmless in play.
+window.lanternHollow = { run, startRun: () => startRun(run) };
