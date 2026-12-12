@@ -99,7 +99,7 @@ export function revealAround(run, radius) {
 
 export function lightRadius(run) {
   const share = Math.max(0, run.oil) / run.oilMax;
-  return 1.6 + share * 3.4;
+  return 2.6 + share * 3.6;
 }
 
 function at(cell, x, y) {
