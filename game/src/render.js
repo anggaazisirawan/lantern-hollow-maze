@@ -312,13 +312,13 @@ function paintDarkness(ctx, run, geo, lantern) {
   );
   grad.addColorStop(0, 'rgba(5,6,12,0)');
   grad.addColorStop(0.55, 'rgba(5,6,12,0.10)');
-  grad.addColorStop(0.85, 'rgba(4,5,10,0.52)');
-  grad.addColorStop(1, 'rgba(3,4,9,0.78)');
+  grad.addColorStop(0.85, 'rgba(4,5,10,0.34)');
+  grad.addColorStop(1, 'rgba(3,4,9,0.55)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, HUD_HEIGHT, VIEW.width, VIEW.height - HUD_HEIGHT);
   // Memory of explored stone stays faintly visible in the dark.
   const { cols } = run.maze;
-  ctx.fillStyle = 'rgba(255,214,150,0.11)';
+  ctx.fillStyle = 'rgba(255,214,150,0.22)';
   for (const idx of run.explored) {
     const x = idx % cols;
     const y = Math.floor(idx / cols);
